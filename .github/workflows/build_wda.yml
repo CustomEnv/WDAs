@@ -1,0 +1,69 @@
+name: Build WebDriverAgent
+
+on:
+  workflow_dispatch:
+    inputs:
+      xcode_version:
+        description: 'Xcode version installed on the runner'
+        default: '27.2'
+      xcuitest_version:
+        description: 'appium-xcuitest-driver version, its WebDriverAgent sources are built'
+        default: '13.11.1'
+      appium_version:
+        description: 'Appium server version'
+        default: '4.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: xcode-27
+
+    env:
+      XCODE_VERSION: ${{ inputs.xcode_version }}
+      XCUITEST_VERSION: ${{ inputs.xcuitest_version }}
+      APP_VERSION: ${{ inputs.appium_version }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+
+      - name: Install Appium & XCUITest Driver
+        run: |
+          npm install -g "npm@12.2.3"
+          npm install -g "appium@${APP_VERSION}"
+          appium driver install "xcuitest@${XCUITEST_VERSION}"
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
+
+      - name: Build WebDriverAgent
+        run: |
+          WDA="$HOME/.appium/node_modules/appium-xcuitest-driver/node_modules/appium-webdriveragent"
+          xcodebuild build-for-testing \
+            -project "$WDA/WebDriverAgent.xcodeproj" \
+            -scheme WebDriverAgentRunner \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath derived \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package the build
+        run: |
+          name="wda-xcode${XCODE_VERSION}-xcuitest${XCUITEST_VERSION}"
+          tar -czf "${name}.tar.gz" -C derived Build/Products
+          echo "ASSET=${name}.tar.gz" >> "$GITHUB_ENV"
+          echo "TAG=${name}" >> "$GITHUB_ENV"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "WebDriverAgent built with Xcode ${XCODE_VERSION}, appium-xcuitest-driver ${XCUITEST_VERSION}"
+          gh release upload "$TAG" "$ASSET" --clobber
